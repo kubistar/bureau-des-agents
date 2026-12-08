@@ -13,6 +13,11 @@ import readline from 'node:readline';
 import { describeAct, NAMES, permissionText, roleOfType, ROLES, cut } from '../shared/activity.ts';
 import type { OfficeEvent, PlanItem, Quota, Role } from '../shared/protocol.ts';
 
+// 로컬 수정: 사무실 직원(Max 포함)이 못 쓰는 명령. git push·배포·클라우드 명령은 사장이 직접 한다.
+const BLOCKED_BASH = ['git push', 'aws', 'kubectl', 'helm', 'eksctl', 'terraform', 'gh', 'ssh', 'scp', 'printenv', 'env'];
+// 로컬 수정: 이름이 이런 모양인 환경 변수는 직원에게 넘기지 않는다 (값이 비밀일 수 있어서)
+const SECRET_ENV = /(SECRET|PASSWORD|PASSWD|TOKEN|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY|CREDENTIAL)|^AWS_/i;
+
 export interface ClaudeBinary { path: string; version: string }
 
 function run(file: string, args: string[]): Promise<string> {
@@ -86,7 +91,8 @@ export class ClaudeProcess {
     if (o.resume) args.push('--resume', o.resume);
     if (o.allowedTools.length) args.push('--allowedTools', o.allowedTools.join(','));
     // pas de questions à choix multiples : le chef pose ses questions dans la conversation
-    args.push('--disallowedTools', 'AskUserQuestion');
+    // 로컬 수정: 사무실 직원은 push·배포·클라우드 명령과 환경 변수 전체 출력도 못 한다 (사장이 직접 한다)
+    args.push('--disallowedTools', ['AskUserQuestion', ...BLOCKED_BASH.map((c) => `Bash(${c}:*)`)].join(','));
     const env: NodeJS.ProcessEnv = {
       ...process.env,
       BUREAU_DES_AGENTS: '1',
@@ -98,6 +104,10 @@ export class ClaudeProcess {
       CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1',
     };
     if (!o.useApiKey) { delete env.ANTHROPIC_API_KEY; delete env.ANTHROPIC_AUTH_TOKEN; }
+    // 로컬 수정: 비밀값처럼 보이는 환경 변수는 직원에게 넘기지 않고, AWS 자격 증명 파일도 못 찾게 한다
+    for (const k of Object.keys(env)) if (SECRET_ENV.test(k) && !/^(CLAUDE_|ANTHROPIC_)/.test(k)) delete env[k];
+    env.AWS_SHARED_CREDENTIALS_FILE = os.devNull;
+    env.AWS_CONFIG_FILE = os.devNull;
     const p = spawn(o.bin, args, { cwd: o.cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
     this.proc = p;
     readline.createInterface({ input: p.stdout }).on('line', (line) => {

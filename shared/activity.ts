@@ -22,7 +22,7 @@ export const ROLES: Record<Role, RoleInfo> = {
   analyse: { label: '분석', icon: '📊', color: '#FFC93D', type: 'analyste', what: '숫자, 비교표, 계산, 데이터 파일.' },
   // 로컬 수정: 새 직원 두 명. 자리는 조사 구역 아랫줄 (layout.ts)
   qualite: { label: '기획·검수', icon: '✅', color: '#7FE0D4', type: 'controleur', what: '요구사항 정리(꼭 할 것, 안 할 것, 화면 목록), 완성본이 요구사항대로인지 확인, 테스트 실행, 보안 점검(라이브러리 CVE 스캔 포함).' },
-  ops: { label: '운영', icon: '🛠️', color: '#C9A27E', type: 'operateur', what: '배포 준비 파일, 서버·도메인 설정 안내, 모니터링·로그 확인, 백업, 장애 대응 안내서.' },
+  ops: { label: '운영', icon: '🛠️', color: '#C9A27E', type: 'operateur', what: '배포 준비 파일, 서버·도메인 설정 안내, 방화벽, 비밀값 관리, 모니터링·로그 확인, 백업, 장애·키 유출 대응 안내서.' },
   // 로컬 수정: 홍보 담당. 자리는 분석 구역 오른쪽 (layout.ts)
   marketing: { label: '홍보', icon: '📣', color: '#B5E655', type: 'marketeur', what: '인스타·스레드·X에서 반응 좋은 홍보 글 레퍼런스 찾기, 무엇이 먹혔는지 분석, 그걸 바탕으로 "직접 만든 사람" 말투의 홍보 글 초안, 첫 유저 모으기.' },
   renfort: { label: '지원', icon: '🤖', color: '#9AA3B5', type: '', what: '따로 떨어진 일을 잠깐 도와준다.' },
