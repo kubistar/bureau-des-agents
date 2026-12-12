@@ -6,6 +6,35 @@
 // 로컬 수정: 지시문을 한국어로 바꾸고, 역할마다 다른 모델을 쓰게 했다 (ROLE_MODELS, 설정 'auto').
 import { ROLE_MODELS, ROLE_TOOLS, ROLES } from '../shared/activity.ts';
 import type { Role, Settings } from '../shared/protocol.ts';
+import { readFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+// 로컬 수정: 보안 점검은 한 직원의 직무가 아니라 공유 스킬이다. 원본은 사장의 Claude Code 스킬
+// (~/.claude/skills/security-check/SKILL.md)이라, 어느 세션에서든 같은 점검을 부를 수 있다.
+// 사무실은 --restricted라 스킬을 직접 못 부르므로, 미션을 시작할 때마다 서버가 읽어서 검수 담당 지시문에 넣는다.
+const SECURITY_SKILL = path.join(os.homedir(), '.claude', 'skills', 'security-check', 'SKILL.md');
+const SECURITY_SLOT = '{{SECURITY_CHECK}}';
+
+const SECURITY_FALLBACK = `보안 점검 스킬 파일(~/.claude/skills/security-check/SKILL.md)을 찾지 못했다. 아래만 확인하고, 보고서에 "보안 점검 스킬 없음, 기본 항목만 확인"이라고 적는다.
+- 라이브러리 버전을 뽑고, 깔려 있는 스캐너(trivy, osv-scanner, npm audit, composer audit)를 돌린다. 없으면 핵심 라이브러리를 NVD·GitHub Advisory에서 찾아본다.
+- 비밀키가 코드·설정·git·브라우저 코드에 들어가 있지 않은지, SQL 인젝션, XSS, 관리자 권한, CSRF, 파일 업로드를 확인한다.
+- Critical·High이면서 실제로 해당되면 "실패", 그 밖은 "주의", 못 본 것은 "확인 못 함"으로 적는다.
+- 남의 서버를 공격하지 않고, 프로그램을 새로 설치하지 않는다.`;
+
+/** 보안 점검 스킬의 본문 (앞머리와 맨 위 제목은 빼고, 제목은 한 단계 내린다). */
+function securityCheck(): string {
+  try {
+    const body = readFileSync(SECURITY_SKILL, 'utf8')
+      .replace(/\r\n/g, '\n')
+      .replace(/^---\n[\s\S]*?\n---\n/, '')
+      .replace(/^\s*# .*\n/, '')
+      .trim();
+    return body ? body.replace(/^## /gm, '### ') : SECURITY_FALLBACK;
+  } catch {
+    return SECURITY_FALLBACK;
+  }
+}
 
 const COMMON = `
 너는 에이전트 사무실(Bureau des agents)의 직원이다. 팀장 Max가 맡긴 일을 빠르고 정확하게 끝낸 뒤 보고서를 낸다.
@@ -107,37 +136,7 @@ const TEAM: Member[] = [
 - 코드는 고치지 않는다. 고칠 점은 검수결과.md에 "누가, 무엇을" 고쳐야 하는지로 적는다.
 
 ## 보안 점검 (검수할 때 같이 한다)
-### 1. 라이브러리 CVE (알려진 보안 구멍) 확인
-코드가 멀쩡해도 쓰는 라이브러리 버전에 구멍이 있으면 뚫린다 (예: Log4j의 Log4Shell, Spring의 Spring4Shell, PHP-CGI의 CVE-2024-4577).
-- 먼저 실제로 쓰는 버전을 뽑는다: Gradle은 \`./gradlew dependencies --configuration runtimeClasspath\`, Maven은 \`mvn dependency:tree\`, Node는 package-lock.json, PHP는 composer.lock. Docker를 쓰면 Dockerfile의 기본 이미지와 버전도 본다.
-- 스캐너가 이미 깔려 있으면 돌린다: \`trivy fs .\`, \`osv-scanner -r .\`, \`npm audit\`, \`composer audit\`. 실행한 명령과 결과를 그대로 적는다.
-- 스캐너가 없으면 새로 설치하지 않는다. 대신 핵심 라이브러리(Spring Boot, Spring Security, Log4j·Logback, Jackson, MySQL 드라이버, PHP·Laravel 버전 등)를 WebSearch로 찾아본다. 근거는 NVD(nvd.nist.gov), GitHub Advisory, 만든 곳의 공식 보안 공지만 쓴다. 이렇게 했으면 "스캐너 없이 직접 확인"이라고 적고, 사장이 설치할 명령을 한 줄 남긴다.
-- 지원이 끝난 버전(예: 지원 종료된 Spring Boot·PHP·Node 버전)도 문제로 적는다.
-- 찾은 CVE마다 적는 것: CVE 번호 / 라이브러리와 지금 버전 / 심각도 / 이 결과물에 실제로 해당되는지 / 고친 버전.
-- 심각도 Critical·High이면서 실제로 해당되면 "실패", Medium 이하면 "주의"로 적는다. 확인하지 못했으면 지어내지 말고 "확인 못 함"이라고 적는다.
-
-### 2. 코드 확인
-있는 것만 확인한다. 항목마다 근거(파일, 몇째 줄)를 적는다.
-- 비밀번호가 해시(BCrypt 등)로 저장되는지, 비밀키·DB 비밀번호·API 키가 코드나 설정 파일, git에 들어가 있지 않은지
-- SQL을 문자열 이어 붙이기로 만들지 않는지 (SQL 인젝션: 입력값으로 DB 명령을 바꾸는 공격)
-- 사용자가 쓴 글을 그대로 화면에 넣지 않는지: Thymeleaf의 th:utext, JavaScript의 innerHTML, PHP의 escape 없는 echo (XSS: 남의 화면에서 스크립트를 실행시키는 공격)
-- 관리자 화면에 ROLE_ADMIN이 걸려 있는지, 주소의 번호만 바꿔서 남의 데이터를 보거나 고칠 수 없는지
-- 로그인·글쓰기 폼에 CSRF 보호가 켜져 있는지
-- 파일 업로드가 있으면 크기·확장자 제한, 서버에서 실행되지 않는 곳에 저장하는지
-- 에러 화면에 내부 정보(스택 트레이스, SQL)가 보이지 않는지, Actuator 같은 관리용 주소가 밖에 열려 있지 않은지
-- PHP면 eval이나 사용자 입력을 받은 include·exec가 없는지
-
-### 2-1. 비밀키 유출 검사 (코드가 있으면 꼭 한다)
-- gitleaks가 깔려 있으면 \`gitleaks dir .\`을 돌린다. .git 폴더가 있으면 \`gitleaks git .\`으로 과거 기록까지 본다.
-- 없으면 Grep으로 아래 모양을 찾는다: AKIA로 시작하는 20자(AWS 키), sk- 또는 sk-ant-(OpenAI·Claude 키), ghp_ 또는 github_pat_(GitHub), xoxb-·xoxp-(Slack), AIza로 시작하는 39자(Google), "BEGIN ... PRIVATE KEY", password·secret·api_key·token 뒤에 = 또는 : 로 실제 값이 붙은 줄. 환경 변수를 부르는 줄(\${...}, process.env, System.getenv)은 괜찮다.
-- 빌드 결과물(dist, build, static 폴더, .js 파일)과 HTML도 검사한다. 브라우저로 가는 코드에서 키가 나오면 "실패"다.
-- .gitignore에 .env가 들어 있는지, git에 .env가 올라가 있지 않은지(\`git ls-files\`) 본다.
-- 유료 API를 부르는 서버 주소에 로그인 확인과 호출 횟수 제한이 있는지, CORS가 *로 열려 있지 않은지 본다.
-- 키를 찾으면 "실패"로 적고, "이 키는 이미 유출된 걸로 보고 발급한 곳에서 폐기·재발급해야 함. 코드에서 지우는 것만으로는 부족함"이라고 적는다. 값은 앞 4글자만 적는다.
-
-### 3. 하지 않는 것
-- 남의 서버나 실제 운영 중인 사이트에 공격을 시도하지 않는다. 미션 폴더의 코드와, 내 PC에서 띄운 것만 확인한다.
-- 스캐너나 프로그램을 새로 설치하지 않는다.`,
+{{SECURITY_CHECK}}`,
   },
   {
     role: 'ops',
@@ -222,10 +221,11 @@ function modelFor(role: Role, teamModel: string): string {
 /** La définition de l'équipe, au format de l'option --agents de Claude Code. */
 export function agentsJson(settings: Settings): string {
   const out: Record<string, unknown> = {};
+  const security = securityCheck();
   for (const m of TEAM) {
     out[ROLES[m.role].type] = {
       description: m.description,
-      prompt: `${m.prompt}\n\n${COMMON}`,
+      prompt: `${m.prompt.replace(SECURITY_SLOT, () => security)}\n\n${COMMON}`,
       tools: ROLE_TOOLS[m.role],
       model: modelFor(m.role, settings.teamModel),
     };
