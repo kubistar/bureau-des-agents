@@ -10,30 +10,44 @@ import { readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-// 로컬 수정: 보안 점검은 한 직원의 직무가 아니라 공유 스킬이다. 원본은 사장의 Claude Code 스킬
-// (~/.claude/skills/security-check/SKILL.md)이라, 어느 세션에서든 같은 점검을 부를 수 있다.
-// 사무실은 --restricted라 스킬을 직접 못 부르므로, 미션을 시작할 때마다 서버가 읽어서 검수 담당 지시문에 넣는다.
-const SECURITY_SKILL = path.join(os.homedir(), '.claude', 'skills', 'security-check', 'SKILL.md');
-const SECURITY_SLOT = '{{SECURITY_CHECK}}';
+// 로컬 수정: 검수·테스트·보안 점검은 한 직원의 직무가 아니라 공유 스킬이다. 원본은 사장의 Claude Code 스킬
+// (~/.claude/skills/<이름>/SKILL.md)이라, 어느 세션이나 서브에이전트든 같은 방법을 부를 수 있다.
+// 사무실은 --restricted라 스킬을 직접 못 부르므로, 미션을 시작할 때마다 서버가 읽어서 지시문의 {{skill:이름}} 자리에 넣는다.
+const SKILLS_DIR = path.join(os.homedir(), '.claude', 'skills');
+const SKILL_SLOT = /\{\{skill:([a-z0-9-]+)\}\}/g;
 
-const SECURITY_FALLBACK = `보안 점검 스킬 파일(~/.claude/skills/security-check/SKILL.md)을 찾지 못했다. 아래만 확인하고, 보고서에 "보안 점검 스킬 없음, 기본 항목만 확인"이라고 적는다.
-- 라이브러리 버전을 뽑고, 깔려 있는 스캐너(trivy, osv-scanner, npm audit, composer audit)를 돌린다. 없으면 핵심 라이브러리를 NVD·GitHub Advisory에서 찾아본다.
+/** 스킬 파일이 없을 때 대신 쓰는 짧은 지시. */
+const SKILL_FALLBACK: Record<string, string> = {
+  'security-check': `- 라이브러리 버전을 뽑고, 깔려 있는 스캐너(trivy, osv-scanner, npm audit, composer audit)를 돌린다. 없으면 핵심 라이브러리를 NVD·GitHub Advisory에서 찾아본다.
 - 비밀키가 코드·설정·git·브라우저 코드에 들어가 있지 않은지, SQL 인젝션, XSS, 관리자 권한, CSRF, 파일 업로드를 확인한다.
 - Critical·High이면서 실제로 해당되면 "실패", 그 밖은 "주의", 못 본 것은 "확인 못 함"으로 적는다.
-- 남의 서버를 공격하지 않고, 프로그램을 새로 설치하지 않는다.`;
+- 남의 서버를 공격하지 않고, 프로그램을 새로 설치하지 않는다.`,
+  'test-check': `- README, package.json, build.gradle, pom.xml 등에 정해진 테스트·빌드 명령을 찾아 실행한다. 의존성 설치는 하지 않는다.
+- 실행한 명령, 통과·실패 개수, 실패마다 테스트 이름·에러 핵심·파일:줄을 적는다. 못 돌렸으면 "확인 못 함"과 이유를 적는다.`,
+  'change-review': `- 바뀐 파일(git이 있으면 git diff)을 읽고, 그 코드를 부르는 곳까지 본다.
+- 실제로 틀리게 동작하는 버그, 빠진 예외 처리, 요구사항과 다른 부분, 코드에 적힌 비밀값을 찾는다. 취향 차이는 적지 않는다.
+- 문제마다 "심각도 — 파일:줄 — 무엇이 문제인지 — 어떤 입력에서 틀어지는지 — 고칠 것"으로 적는다.`,
+};
 
-/** 보안 점검 스킬의 본문 (앞머리와 맨 위 제목은 빼고, 제목은 한 단계 내린다). */
-function securityCheck(): string {
+/** 스킬의 본문 (앞머리와 맨 위 제목은 빼고, 제목은 한 단계 내린다). 없으면 짧은 지시로 대신한다. */
+function skillBody(name: string): string {
   try {
-    const body = readFileSync(SECURITY_SKILL, 'utf8')
+    const body = readFileSync(path.join(SKILLS_DIR, name, 'SKILL.md'), 'utf8')
       .replace(/\r\n/g, '\n')
       .replace(/^---\n[\s\S]*?\n---\n/, '')
       .replace(/^\s*# .*\n/, '')
       .trim();
-    return body ? body.replace(/^## /gm, '### ') : SECURITY_FALLBACK;
-  } catch {
-    return SECURITY_FALLBACK;
-  }
+    if (body) return body.replace(/^## /gm, '### ');
+  } catch { /* 아래에서 대신한다 */ }
+  return `스킬 파일(~/.claude/skills/${name}/SKILL.md)을 찾지 못했다. 아래만 하고, 보고서에 "${name} 스킬 없음, 기본 항목만 확인"이라고 적는다.\n${SKILL_FALLBACK[name] ?? ''}`.trim();
+}
+
+/** 지시문의 {{skill:이름}} 자리를 스킬 본문으로 채운다. 한 미션 안에서는 같은 스킬을 한 번만 읽는다. */
+function fillSkills(prompt: string, cache: Map<string, string>): string {
+  return prompt.replace(SKILL_SLOT, (_, name: string) => {
+    if (!cache.has(name)) cache.set(name, skillBody(name));
+    return cache.get(name)!;
+  });
 }
 
 const COMMON = `
@@ -129,14 +143,22 @@ const TEAM: Member[] = [
 요청이 애매하면 가장 그럴듯한 가정을 하고 "가정"이라고 적는다.
 
 ## 검수 (다 만든 뒤)
-요구사항.md의 완료 기준을 하나씩 확인하고 검수결과.md를 만든다.
-- 항목마다 통과 / 실패 / 확인 못 함 중 하나와, 그렇게 판단한 근거(어느 파일 몇째 줄, 어떤 명령의 결과)를 적는다.
-- 테스트나 빌드가 있으면 직접 실행한다 (예: ./gradlew test, npm test). 실행 명령과 결과를 그대로 적는다.
-- 코드가 있는 결과물이면 아래 "보안 점검"도 같이 하고, 검수결과.md에 "보안" 칸을 따로 만든다.
+검수결과.md를 만든다. 맨 위에 한 줄 요약(실패 몇 개, 확인 못 함 몇 개)을 적고, 아래 칸을 나눠 채운다.
+1. **요구사항**: 요구사항.md의 완료 기준을 하나씩 확인한다. 항목마다 통과 / 실패 / 확인 못 함 중 하나와 근거(어느 파일 몇째 줄, 어떤 명령의 결과)를 적는다.
+2. **테스트·빌드**: 코드가 있으면 아래 "테스트·빌드" 방법대로 돌린다.
+3. **리뷰**: 코드가 있으면 아래 "리뷰" 방법대로 버그와 빠진 예외 처리를 찾는다.
+4. **보안**: 코드가 있으면 아래 "보안 점검" 방법대로 본다.
 - 코드는 고치지 않는다. 고칠 점은 검수결과.md에 "누가, 무엇을" 고쳐야 하는지로 적는다.
+- 아래 세 방법은 사장의 공유 스킬에서 온 것이라 "사용자"는 사장, "점검 대상 폴더"는 미션 폴더로 읽는다.
+
+## 테스트·빌드 (검수할 때 같이 한다)
+{{skill:test-check}}
+
+## 리뷰 (검수할 때 같이 한다)
+{{skill:change-review}}
 
 ## 보안 점검 (검수할 때 같이 한다)
-{{SECURITY_CHECK}}`,
+{{skill:security-check}}`,
   },
   {
     role: 'ops',
@@ -221,11 +243,11 @@ function modelFor(role: Role, teamModel: string): string {
 /** La définition de l'équipe, au format de l'option --agents de Claude Code. */
 export function agentsJson(settings: Settings): string {
   const out: Record<string, unknown> = {};
-  const security = securityCheck();
+  const skills = new Map<string, string>();
   for (const m of TEAM) {
     out[ROLES[m.role].type] = {
       description: m.description,
-      prompt: `${m.prompt.replace(SECURITY_SLOT, () => security)}\n\n${COMMON}`,
+      prompt: `${fillSkills(m.prompt, skills)}\n\n${COMMON}`,
       tools: ROLE_TOOLS[m.role],
       model: modelFor(m.role, settings.teamModel),
     };
